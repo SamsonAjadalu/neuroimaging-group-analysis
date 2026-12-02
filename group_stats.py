@@ -195,7 +195,7 @@ def _remove_unrequested_outputs(output_dir: Path, requested: list[str]) -> None:
     """Remove only recognized DWI result files for branches disabled in this run."""
     if "roi" not in requested:
         roi_dir = output_dir / "roi"
-        for name in ("roi_results.csv", "primary_level_results.csv"):
+        for name in ("roi_results.csv", "primary_level_results.csv", "omnibus_F_results.csv", "contrast_results.csv"):
             path = roi_dir / name
             if path.is_file():
                 path.unlink()

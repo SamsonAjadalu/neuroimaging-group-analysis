@@ -101,7 +101,8 @@ class SharedModelTests(unittest.TestCase):
     def test_existing_singular_categorical(self):
         result = self.roi_run({"primary_predictor": "group"}, {"group": "control"})
         self.check_roi(result["roi"], np.column_stack((self.ones, self.group)), [1, 2, 3], "group")
-        self.assertTrue((self.root / "out/roi/primary_level_results.csv").is_file())
+        self.assertTrue((self.root / "out/roi/omnibus_F_results.csv").is_file())
+        self.assertTrue((self.root / "out/roi/contrast_results.csv").is_file())
 
     def test_multiple_continuous_predictors(self):
         result = self.roi_run({"primary_predictors": "age, score"}, {})
@@ -180,7 +181,11 @@ class SharedModelTests(unittest.TestCase):
         run_analysis(config, prepared)
         self.assertTrue((self.root / "out/voxelwise/group/omnibus_F/group_F.nii.gz").is_file())
         self.assertTrue((self.root / "out/voxelwise/interaction/C_x_Exposure/interaction_t.nii.gz").is_file())
-        self.assertTrue((self.root / "out/roi/group/roi_results.csv").is_file())
+        self.assertTrue((self.root / "out/roi/group/omnibus_F_results.csv").is_file())
+        self.assertTrue((self.root / "out/roi/group/contrast_results.csv").is_file())
+        self.assertTrue((self.root / "out/roi/interaction/omnibus_F_results.csv").is_file())
+        self.assertTrue((self.root / "out/roi/interaction/contrast_results.csv").is_file())
+        self.assertTrue((self.root / "out/roi/exposure/roi_results.csv").is_file())
 
         config["model"] = {"primary_predictor": "intercept"}
         config["references"] = {}

@@ -128,8 +128,9 @@ def run_roi_analysis(
         destination.mkdir(parents=True, exist_ok=True)
         result = pd.DataFrame(rows[name])
         _annotate_family(result, result.index, p_threshold, correction, q_threshold)
-        result.to_csv(destination / "roi_results.csv", index=False)
-        level_path = destination / "primary_level_results.csv"
+        result_name = "omnibus_F_results.csv" if len(primary_indices[name]) > 1 else "roi_results.csv"
+        result.to_csv(destination / result_name, index=False)
+        level_path = destination / "contrast_results.csv"
         level_result = None
         if levels[name]:
             level_result = pd.DataFrame(levels[name])
