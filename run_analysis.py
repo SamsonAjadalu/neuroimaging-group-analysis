@@ -1,114 +1,144 @@
 #!/usr/bin/env python3
-"""Load one analysis config, prepare data if needed, then run the model."""
+"""Run the analysis branches selected by the configured outcomes."""
 
 import argparse
 import configparser
 from pathlib import Path
+import re
 
-from group_stats import model_predictors, parse_analyses, run_analysis
-from prepare_data import prepare_data
-from progress import message, timed
+from analysis_core import Statistics
+from group_stats import items, model_predictors, run_analysis
+from progress import timed
+
+
+BRANCHES = {"variables": "variable_statistics", "roi": "roi_statistics", "voxelwise": "voxelwise_statistics"}
+STAT_KEYS = {"multiple_comparisons", "p_threshold", "q_threshold"}
+SECTIONS = {
+    "run": {"source", "output", "subject_id_column"},
+    "images": {"image_pattern"},
+    "outcomes": {"variables", "roi_atlas", "voxelwise_mask"},
+    "model": {"primary_predictors", "covariates", "missing_predictors"},
+    "references": None,
+    "statistics": STAT_KEYS,
+    "variable_statistics": STAT_KEYS,
+    "roi_statistics": STAT_KEYS | {"coefficient_header"},
+    "voxelwise_statistics": STAT_KEYS,
+    "roi_contrast_notes": None,
+}
+
+
+def statistics(settings: dict, section: str) -> Statistics:
+    def threshold(name):
+        raw = settings.get(name, "")
+        if not raw:
+            return None
+        try:
+            value = float(raw)
+        except ValueError:
+            value = float("nan")
+        if not 0 < value < 1:
+            raise ValueError(f"[{section}] {name} must be a finite number between 0 and 1")
+        return value
+
+    correction = settings.get("multiple_comparisons", "none").lower()
+    if correction not in {"none", "fdr_bh"}:
+        raise ValueError(f"[{section}] multiple_comparisons must be none or fdr_bh")
+    p, q = threshold("p_threshold"), threshold("q_threshold")
+    return Statistics(p, correction, q if correction == "fdr_bh" else None)
 
 
 def load_config(config_path: Path) -> dict:
     config_path = config_path.expanduser().resolve()
-    if not config_path.is_file():
-        raise FileNotFoundError(f"Config file not found: {config_path}")
-
     parser = configparser.ConfigParser(interpolation=None)
     parser.optionxform = str
     with config_path.open(encoding="utf-8") as stream:
         parser.read_file(stream)
-    required_sections = {"paths", "imaging", "analysis", "model", "references"}
-    missing_sections = required_sections - set(parser.sections())
-    if missing_sections:
-        raise ValueError(f"Config is missing sections: {sorted(missing_sections)}")
-
+    if parser.defaults():
+        raise ValueError("[DEFAULT] is not supported; put shared statistics in [statistics]")
     config = {section: dict(parser.items(section)) for section in parser.sections()}
-    model_predictors(config["model"])
-    modules = parse_analyses(config["analysis"].get("analysis", ""))
-    paths = config["paths"]
-    imaging = config["imaging"]
-    if "data" in paths:
-        output_value = paths.get("output", "<output>")
-        output_path = Path(output_value).expanduser()
-        if not output_path.is_absolute():
-            output_path = config_path.parent / output_path
-        raise ValueError(
-            "The [paths] data setting has been removed; prepared data are generated automatically at "
-            f"{output_path / 'prepared_data.csv'}. Remove data from the config."
-        )
-    if "image_column" in imaging:
-        raise ValueError("[imaging] image_column has been removed; configure image_pattern instead.")
-    if "metric" in imaging:
-        raise ValueError("[imaging] metric has been removed; prepared ROI outcomes are generic ROI_<label> columns.")
-    pattern = imaging.get("image_pattern", "").strip()
-    if not pattern:
-        raise ValueError("[imaging] must specify image_pattern")
-    if "{subject}" not in pattern:
-        raise ValueError("[imaging] image_pattern must contain the {subject} placeholder")
-    remainder = pattern.replace("{subject}", "")
-    if "{" in remainder or "}" in remainder:
-        raise ValueError("[imaging] image_pattern supports only the {subject} placeholder")
-    imaging["image_pattern"] = pattern
-    if not imaging.get("subject_id_column", "").strip():
-        raise ValueError("[imaging] must specify subject_id_column")
+    missing = {"run", "outcomes", "model"} - config.keys()
+    if missing:
+        raise ValueError(f"Missing config sections: {sorted(missing)}")
+    for section, settings in config.items():
+        if section not in SECTIONS and not section.startswith("coefficient_folders."):
+            raise ValueError(f"Unknown config section [{section}]")
+        allowed = SECTIONS.get(section)
+        if allowed is not None and (unknown := settings.keys() - allowed):
+            raise ValueError(f"Unknown keys in [{section}]: {sorted(unknown)}")
 
-    if "rois" in config["analysis"]:
-        raise ValueError(
-            "The legacy [analysis] rois setting is no longer supported; ROI mode analyzes every prepared atlas label."
-        )
-    if "statistics" in config:
-        raise ValueError("Remove the legacy [statistics] section; use branch-specific statistics sections.")
-    if "roi" in modules and "roi_statistics" not in config:
-        raise ValueError("ROI analysis requires a [roi_statistics] config section")
-    if "voxelwise" in modules and "voxelwise_statistics" not in config:
-        raise ValueError("Voxelwise analysis requires a [voxelwise_statistics] config section")
+    run = config["run"]
+    for key in ("source", "output", "subject_id_column"):
+        if not run.get(key):
+            raise ValueError(f"[run] must specify {key}")
+    subject_column = run["subject_id_column"]
+    primary, covariates = model_predictors(config["model"])
+    missing_policy = config["model"].get("missing_predictors", "error").lower()
+    if missing_policy not in {"error", "drop"}:
+        raise ValueError("[model] missing_predictors must be error or drop")
+    config["model"]["missing_predictors"] = missing_policy
+    predictors = set(primary + covariates) - {"intercept"}
+    references = config.get("references", {})
+    if references.keys() - predictors or any(not value for value in references.values()):
+        raise ValueError("[references] must specify nonempty labels for configured model variables only")
+    if subject_column in predictors:
+        raise ValueError("The subject ID column cannot also be a model variable")
+    for section in config:
+        if section.startswith("coefficient_folders.") and section.split(".", 1)[1] not in primary:
+            raise ValueError(f"[{section}] must name a primary predictor")
+    if config.get("roi_contrast_notes", {}).keys() - set(primary):
+        raise ValueError("[roi_contrast_notes] must name primary predictors")
 
-    paths.setdefault("mask", "")
-    if "voxelwise" in modules and not paths["mask"].strip():
-        raise ValueError("Voxelwise analysis requires [paths] mask")
-    path_keys = ["source", "atlas", "output"]
-    if paths["mask"].strip():
-        path_keys.append("mask")
-    if paths.get("roi_labels", "").strip():
-        path_keys.append("roi_labels")
-    for key in path_keys:
-        if key not in paths:
-            raise ValueError(f"Config [paths] is missing {key}")
-        path = Path(paths[key]).expanduser()
-        if not path.is_absolute():
-            path = config_path.parent / path
-        paths[key] = str(path.resolve())
-    image_pattern_path = Path(imaging["image_pattern"]).expanduser()
-    if not image_pattern_path.is_absolute():
-        image_pattern_path = config_path.parent / image_pattern_path
-    imaging["image_pattern"] = str(image_pattern_path.resolve())
-    config["config_path"] = str(config_path)
+    def resolve(value):
+        return str((config_path.parent / Path(value).expanduser()).resolve())
+
+    outcomes = config["outcomes"]
+    variables = items(outcomes.get("variables", ""), "outcome variables")
+    if len(variables) != len(set(variables)):
+        raise ValueError("[outcomes] variables contains duplicate outcomes")
+    if overlap := set(variables) & (predictors | {subject_column}):
+        raise ValueError(f"Outcome columns cannot also be model variables or the subject ID: {sorted(overlap)}")
+    enabled = {
+        "variables": bool(variables), "roi": bool(outcomes.get("roi_atlas")),
+        "voxelwise": bool(outcomes.get("voxelwise_mask")),
+    }
+    config["branches"] = tuple(branch for branch in BRANCHES if enabled[branch])
+    if not config["branches"]:
+        raise ValueError("[outcomes] must enable at least one outcome branch")
+    if enabled["roi"] or enabled["voxelwise"]:
+        pattern = config.get("images", {}).get("image_pattern", "")
+        if "{subject}" not in pattern or re.search(r"[{}]", pattern.replace("{subject}", "")):
+            raise ValueError("[images] image_pattern must contain {subject} as its only placeholder")
+        # Resolve the base without consuming wildcard syntax or the subject placeholder.
+        config["images"]["image_pattern"] = resolve(pattern)
+    run["source"] = resolve(run["source"])
+    output = config_path.parent / Path(run["output"]).expanduser()
+    run["output"] = str(output.parent.resolve() / output.name)
+    for key in ("roi_atlas", "voxelwise_mask"):
+        if outcomes.get(key):
+            outcomes[key] = resolve(outcomes[key])
+    outcomes["variables"] = variables
+
+    shared = config.get("statistics", {})
+    statistics(shared, "statistics")
+    config["settings"] = {
+        branch: statistics(shared | config.get(section, {}), section)
+        for branch, section in BRANCHES.items()
+    }
+    header = config.get("roi_statistics", {}).get("coefficient_header")
+    if header and not re.fullmatch(r"beta_[A-Za-z0-9_]+", header):
+        raise ValueError("[roi_statistics] coefficient_header must be a beta_ name")
     return config
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path, help="INI-style analysis config")
-    parser.add_argument("--prepare", action="store_true", help="rebuild the prepared ROI data CSV")
     args = parser.parse_args()
-
     try:
-        with timed(f"[1] Loading configuration: {args.config}"):
+        with timed(f"Loading configuration: {args.config}"):
             config = load_config(args.config)
-        prepared_data = Path(config["paths"]["output"]) / "prepared_data.csv"
-        needs_prepare = args.prepare or not prepared_data.is_file()
-        modules = parse_analyses(config["analysis"]["analysis"])
-        steps = (["resolve", "extract"] if needs_prepare else []) + ["design"]
-        steps.extend(module for module in ("roi", "voxelwise") if module in modules)
-        stages = {key: f"[{i}/{len(steps) + 1}] " for i, key in enumerate(steps, 2)}
-        if needs_prepare:
-            prepare_data(config, prepared_data, stages=stages)
-        else:
-            message(f"Using prepared data: {prepared_data}")
         with timed("Analysis"):
-            run_analysis(config, prepared_data, stages=stages)
+            run_analysis(config)
     except Exception as error:
         parser.exit(1, f"ERROR: {error}\n")
     return 0

@@ -1,196 +1,128 @@
 # Neuroimaging Group Analysis
 
-A reusable Python framework for ROI and voxelwise statistical analysis of
-subject-level 3D scalar neuroimaging maps, such as diffusion metric maps or
-functional MRI contrast maps. A configuration file defines the cohort, image
-pattern, model, atlas, mask, and analysis outputs.
+Fit adjusted linear models to numeric CSV variables, atlas ROI means, or
+masked voxels from subject-level 3D NIfTI maps. Any combination runs from one
+configuration and uses one shared predictor design.
 
-## Installation
+## Install and run
 
-From this directory, create the analysis environment with:
+Run `bash setup.sh` for the full environment. For CSV-only work, the core
+dependencies are `numpy pandas patsy scipy statsmodels tqdm`. Add `nibabel`
+for imaging, and `nilearn` for voxelwise fitting. Python 3.10 or newer is
+required.
 
-```bash
-bash setup.sh
-```
-
-The setup creates a local `.venv` and installs the packages listed in
-`requirements.txt`.
-
-## Run
-
-Copy [config.example.txt](config.example.txt), save it as a new analysis config,
-edit the paths and model settings, then run from this directory:
+Copy [config.example.txt](config.example.txt), edit the settings, and run:
 
 ```bash
 .venv/bin/python run_analysis.py my_analysis.txt
 ```
 
-Use `--prepare` to rebuild the prepared data before rerunning the analysis, for
-example after changing the input cohort, images, or atlas:
+Paths may be absolute or relative to the config file. Choose a new output
+directory for each run. Timestamped milestones and progress go to stderr;
+redirect both streams with `> run.log 2>&1` for a log.
 
-```bash
-.venv/bin/python run_analysis.py my_analysis.txt --prepare
-```
+## Select outcomes
 
-The terminal shows timestamped milestones and live progress for operations with
-known counts. Bulk operations such as voxelwise loading and fitting report
-start and elapsed time. Progress goes to stderr, so use `> run.log 2>&1` to
-capture it; redirected logs receive occasional line-based updates.
+Each nonempty entry in `[outcomes]` enables its branch:
 
-## Input and preparation
+| Setting | Outcomes |
+| --- | --- |
+| `variables` | Comma-separated numeric columns in the source CSV, using their exact names |
+| `roi_atlas` | Mean image values for every nonzero integer atlas label, identified by `ROI_ID` |
+| `voxelwise_mask` | Image values at voxels inside a binary 0/1 mask |
 
-The source CSV has one row per subject, a unique subject ID, and the variables
-used by the configured model. The configured `image_pattern` contains
-`{subject}`, which is replaced with that row's ID. Each subject resolves to one
-3D scalar image.
+Keep only the desired outcomes. For variables-only runs, omit `[images]`.
+Imaging runs require an `image_pattern` with `{subject}` and exactly one
+matching 3D image per eligible subject. Only the requested atlas or mask is
+loaded. When both imaging branches run, each subject image is read once for
+both outcomes. Images, atlas, and mask must share shape, affine, and voxel
+sizes. Subject images are not resampled.
 
-Preparation validates image and atlas geometry, then extracts the mean image
-value for each nonzero integer atlas label. It preserves the source metadata
-and subject order, and adds:
+The source CSV has one nonblank, unique subject ID per row. The runner preserves
+ID text and row order. Use `[model] missing_predictors = drop` to exclude rows
+missing a selected predictor or covariate; the default is `error`. Filtering
+happens before image resolution, and the exclusions are recorded in
+`cohort_filter.log`. Missing or invalid images for eligible subjects stop an
+imaging run.
 
-```text
-resolved_image
-ROI_1, ROI_2, ...
-```
+CSV outcomes use available observations separately for each variable. The
+shared design is subset by the matching subject IDs, without changing design
+columns or reference levels. Blank values and `NA`, `N/A`, `NaN`, and
+`null` are recognized as missing; zeros are retained. Unexpected text or
+infinite values in numeric fields are errors. Outcomes without an estimable
+test remain in the results with blank statistics and a reason in the summary.
 
-The generated table is written to `<output>/prepared_data.csv`. The source CSV
-defines cohort membership; validation checks its required model values and
-subject order before fitting.
-
-## Configure analyses
-
-The `[analysis]` setting selects the branches to run:
-
-```ini
-analysis = roi
-```
-
-```ini
-analysis = voxelwise
-```
-
-```ini
-analysis = roi, voxelwise
-```
-
-## Scripts
-
-- `run_analysis.py` loads the selected config and coordinates preparation and analysis.
-- `prepare_data.py` resolves each subject's image and extracts atlas ROI means.
-- `group_stats.py` validates model inputs and creates the shared design matrix.
-- `roi_stats.py` fits the model to each ROI outcome.
-- `voxelwise_stats.py` fits the same model across voxels inside the configured mask.
-
-ROI and voxelwise branches use the same validated cohort and group-model design.
-
-## Configure the model
-
-For a regression with an effect of interest and optional adjustment variables:
+## Define the model
 
 ```ini
 [model]
-primary_predictor = predictor_column
-covariates = age, sex
+primary_predictors = Group, Exposure, Group_x_Exposure
+covariates = Age, Sex
+missing_predictors = drop
 
 [references]
-sex = female
+Group = control
+Exposure = no
+Group_x_Exposure = baseline
+Sex = female
 ```
 
-Continuous predictors use their numeric values. Categorical predictors use
-explicit reference levels. To report several effects from one adjusted model,
-use `primary_predictors` instead of `primary_predictor`:
+Use `primary_predictors` for one or several effects. Continuous columns are
+numeric; categorical columns require a reference level. All listed terms enter
+one model with an intercept. For a group-by-binary interaction, supply a
+prepared interaction column with one level for each nonreference group with
+exposure and a shared reference label for the remaining rows. Include both
+main effects. The runner uses the supplied columns rather than deriving
+interactions.
 
-```ini
-[model]
-primary_predictors = group, exposure, group_by_exposure
-covariates = age, sex
+A one-column primary predictor produces a two-sided coefficient t-test. A
+predictor with multiple columns produces a joint F-test plus a two-sided t-test
+for each coefficient. Adjustment covariates are in the fit but are not exported
+as tests. Variables and ROI means share the Statsmodels OLS engine, fitting once
+per outcome; masked voxels use one Nilearn OLS fit for all contrasts. Set
+`primary_predictors = intercept` with no covariates or references for a
+two-sided one-sample test of the mean against zero.
 
-[references]
-group = control
-exposure = no
-group_by_exposure = baseline
-sex = female
-```
+## Thresholds and results
 
-The source CSV supplies every model column. For a categorical group-by-binary
-interaction, set the interaction column to `baseline` for all unexposed subjects
-and all reference-group subjects, and to a distinct level for each other
-exposed group. Include both main effects as shown. With four groups this
-creates three difference-in-differences columns. The runner does not derive
-interaction columns from the config.
-
-Both branches fit one shared model: one fit per ROI or one masked voxelwise
-OLS pass. A one-column primary predictor gets a two-sided t-test. A predictor
-with multiple design columns gets a joint F-test plus a two-sided t-test for
-each column. Covariates are included in the fit but are not exported as tests.
-The default missing-value policy is `error`; `missing = drop` uses complete
-cases across all selected primary predictors and covariates.
-
-For an intercept-only, one-sample/group-mean test against zero:
-
-```ini
-[model]
-primary_predictor = intercept
-
-[references]
-```
-
-Leave `covariates` empty or omit it. The intercept beta is the across-subject
-mean, tested with a two-sided t-test. For a change analysis, supply one
-precomputed subject-level change image through `image_pattern`.
-
-## Thresholds and outputs
-
-ROI and voxelwise settings are configured independently in
-`[roi_statistics]` and `[voxelwise_statistics]`. Each branch can report raw
-p-value thresholds and apply Benjamini–Hochberg FDR. Each omnibus test and each
-individual coefficient has its own family across ROIs or valid voxels. No
-correction is pooled across predictors, coefficients, or branches. Exported
-coefficient confidence intervals are pointwise 95% intervals.
-
-The configured output directory contains:
+Use `[statistics]` for shared settings and `[variable_statistics]`,
+`[roi_statistics]`, or `[voxelwise_statistics]` to override individual
+settings. Thresholds are optional. With `multiple_comparisons = none` (the
+default), q-value outputs are omitted. With `fdr_bh`, each coefficient and
+each omnibus test has a separate BH-FDR family within each branch, across its
+tested variables, ROIs, or voxels. Families are never pooled across branches.
+Use `p_threshold` for raw-p flags or masks and `q_threshold` for FDR flags or
+masks. Coefficient confidence intervals are pointwise 95% intervals.
 
 ```text
 <output>/
-├── prepared_data.csv
-├── design_matrix.csv
 ├── analysis_summary.txt
-├── roi/
-│   └── roi_results.csv
-└── voxelwise/
-    └── predictor-specific NIfTI maps and threshold products
+├── cohort_filter.log
+├── design_matrix.csv
+├── roi_features.csv                 # ROI branch only
+├── variables/<predictor>/           # CSV outcome statistics
+├── roi/<predictor>/                 # Atlas ROI statistics
+└── voxelwise/<predictor>/           # Masked NIfTI maps
 ```
 
-The summary records cohort size, model, design columns, rank, condition number,
-residual degrees of freedom, and branch-specific test counts. NIfTI maps retain
-the configured mask geometry; thresholded statistic maps show statistic values
-at voxels passing the corresponding threshold.
+Single-column tests use `variable_results.csv` or `roi_results.csv`.
+Multi-column tests use `omnibus_F_results.csv` and a named CSV per coefficient.
+Variable tables include `outcome_name`, sample size, and residual degrees of
+freedom. ROI tables use the original numeric atlas label without anatomical
+name mapping. To customize the ROI beta header, set
+`[roi_statistics] coefficient_header`, for example `beta_Group`.
 
-Single-column tests keep the existing output paths. The plural config places
-results in `roi/<predictor>/` and `voxelwise/<predictor>/`. For a multi-column
-predictor, `omnibus_F_results.csv` reports the joint test (ROI ID, F, p,
-and q if enabled). An optional `[paths] roi_labels` CSV with columns
-`region_number,region_name` adds tract names to this table. Each individual
-comparison has its own named CSV using the same columns as a single-coefficient
-test, including SE, both CI bounds, direction, and configured threshold flags.
-Single-column predictors keep `roi_results.csv`. To match an existing header,
-set `[roi_statistics] coefficient_header` (for example, `beta_Group`).
-The summary lists the file-to-coefficient mapping and the joint test degrees
-of freedom. Optional `[roi_contrast_notes]` entries provide predictor-specific
-interpretation in the summary.
-For multi-column predictors, voxelwise omnibus maps are in
-`omnibus_F/`. Each named coefficient folder (default: `level_vs_reference/`)
-contains its effect, SE, t, p, confidence bounds, and configured thresholds.
-Use an optional `[coefficient_folders.<predictor>]` section to map category
-levels to custom folder names (for example, `a_yes = A_x_Exposure`).
-`coefficient_index.csv` records the folder-to-design-column mapping.
-Statistics and effect maps use zero outside the valid mask; p and q maps use
-one. Predictor directories not requested in a new run are left intact; use a
-new output directory when changing the model to keep results separate.
+Voxelwise omnibus maps are in `omnibus_F/`. Coefficient folders use
+`level_vs_reference/` by default for multi-column predictors. Set
+`[coefficient_folders.<predictor>]` to map individual levels to custom names
+for both the CSV files and map folders. Maps preserve the mask geometry; outside
+valid voxels, p and q maps are one and other maps are zero.
+
+The summary lists reference levels, design diagnostics, planned and tested
+outcomes per family, and the design columns behind each named test. Optional
+`[roi_contrast_notes]` entries add predictor-specific interpretation.
 
 ## Tests
-
-Run the initial synthetic checks with:
 
 ```bash
 .venv/bin/python -m unittest discover -s tests
