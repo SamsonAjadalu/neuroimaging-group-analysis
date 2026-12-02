@@ -365,6 +365,10 @@ def run_analysis(config: dict, prepared_data_path: Path, *, stages=None) -> dict
             correction=voxel_settings["correction"],
             q_threshold=voxel_settings["q_threshold"],
             output_dir=output_dir / "voxelwise",
+            references=references,
+            coefficient_aliases={
+                name: config.get(f"coefficient_folders.{name}", {}) for name in primary_indices
+            },
         )
 
     with timed("Saving design matrix"):

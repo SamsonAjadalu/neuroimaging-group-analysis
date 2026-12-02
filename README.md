@@ -166,15 +166,16 @@ residual degrees of freedom, and branch-specific test counts. NIfTI maps retain
 the configured mask geometry; thresholded statistic maps show statistic values
 at voxels passing the corresponding threshold.
 
-The singular config keeps the existing output paths. The plural config places
+Single-column tests keep the existing output paths. The plural config places
 results in `roi/<predictor>/` and `voxelwise/<predictor>/`. For a multi-column
 predictor, `roi_results.csv` contains its omnibus test and
 `primary_level_results.csv` contains its coefficient tests, keyed by design
-column. The voxelwise omnibus F, p, and optional q maps are in the predictor
-directory (the voxelwise root for a singular config). Each
-`coefficient_01/`, `coefficient_02/`, etc. contains its effect, SE, t, p,
-confidence bounds, and configured threshold products. Read
-`coefficient_index.csv` to map those directories to the current design columns.
+column. For multi-column predictors, voxelwise omnibus maps are in
+`omnibus_F/`. Each named coefficient folder (default: `level_vs_reference/`)
+contains its effect, SE, t, p, confidence bounds, and configured thresholds.
+Use an optional `[coefficient_folders.<predictor>]` section to map category
+levels to custom folder names (for example, `a_yes = A_x_Exposure`).
+`coefficient_index.csv` records the folder-to-design-column mapping.
 Statistics and effect maps use zero outside the valid mask; p and q maps use
 one. Predictor directories not requested in a new run are left intact; use a
 new output directory when changing the model to keep results separate.

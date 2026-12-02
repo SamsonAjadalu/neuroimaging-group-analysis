@@ -123,6 +123,9 @@ class SharedModelTests(unittest.TestCase):
             {"group": "control", "exposure": "no", "interaction": "none"},
             "roi, voxelwise",
         )
+        config["coefficient_folders.interaction"] = {
+            level: f"{level.upper()}_x_Exposure" for level in ("a", "b", "c")
+        }
         shape = (2, 2, 2)
         affine = np.diag([2., 2., 2., 1.])
         nib.save(nib.Nifti1Image(np.array([1, 1, 2, 2, 3, 3, 0, 0], dtype=np.int16).reshape(shape), affine),
@@ -154,10 +157,13 @@ class SharedModelTests(unittest.TestCase):
             folder = self.root / "out/voxelwise" / name
             if len(indices) > 1:
                 tests = [fit.f_test(np.eye(x.shape[1])[indices]) for fit in fits]
-                self.check_maps(folder, name, {"F": [test.fvalue for test in tests],
-                                              "p": [test.pvalue for test in tests]}, affine)
+                self.check_maps(folder / "omnibus_F", name, {"F": [test.fvalue for test in tests],
+                                                            "p": [test.pvalue for test in tests]}, affine)
                 index = pd.read_csv(folder / "coefficient_index.csv")
                 self.assertEqual(index.design_column.tolist(), list(result["voxelwise"][name]["level_results"]))
+                expected_folders = ([f"{level}_vs_control" for level in ("a", "b", "c")] if name == "group"
+                                    else [f"{level}_x_Exposure" for level in ("A", "B", "C")])
+                self.assertEqual(index.directory.tolist(), expected_folders)
                 targets = [folder / folder_name for folder_name in index.directory]
             else:
                 targets = [folder]
@@ -172,8 +178,8 @@ class SharedModelTests(unittest.TestCase):
         config["analysis"]["analysis"] = "voxelwise"
         config["references"] = {"exposure": "no"}
         run_analysis(config, prepared)
-        self.assertTrue((self.root / "out/voxelwise/group/group_F.nii.gz").is_file())
-        self.assertTrue((self.root / "out/voxelwise/interaction/coefficient_03/interaction_t.nii.gz").is_file())
+        self.assertTrue((self.root / "out/voxelwise/group/omnibus_F/group_F.nii.gz").is_file())
+        self.assertTrue((self.root / "out/voxelwise/interaction/C_x_Exposure/interaction_t.nii.gz").is_file())
         self.assertTrue((self.root / "out/roi/group/roi_results.csv").is_file())
 
         config["model"] = {"primary_predictor": "intercept"}

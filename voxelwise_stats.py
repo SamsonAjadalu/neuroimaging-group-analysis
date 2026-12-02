@@ -157,6 +157,25 @@ def _output_names(
     return names
 
 
+def _coefficient_folders(predictor, columns, reference, aliases):
+    """Name coefficients by category rather than by column position."""
+    levels = []
+    for column in columns:
+        match = re.search(r"\[T\.(.+)\]$", column)
+        if not match:
+            raise ValueError(f"Cannot identify a category for {predictor}: {column}")
+        levels.append(match[1])
+    if set(aliases) - set(levels):
+        raise ValueError(f"Unknown coefficient folder labels for {predictor}: {sorted(set(aliases) - set(levels))}")
+    token = lambda value: re.sub(r"[^A-Za-z0-9_-]+", "_", str(value)).strip("_")
+    folders = [aliases.get(level, f"{token(level)}_vs_{token(reference)}") for level in levels]
+    if (any(not re.fullmatch(r"[A-Za-z0-9_-]+", path) for path in folders)
+            or len({path.casefold() for path in folders}) != len(folders)
+            or "omnibus_f" in {path.casefold() for path in folders}):
+        raise ValueError(f"Invalid or duplicate coefficient folder names for {predictor}: {folders}")
+    return folders
+
+
 def run_voxelwise_analysis(
     *,
     data,
@@ -170,10 +189,19 @@ def run_voxelwise_analysis(
     correction: str,
     q_threshold: float | None,
     output_dir: Path,
+    references: dict | None = None,
+    coefficient_aliases: dict | None = None,
 ) -> dict:
     """Fit masked OLS once and evaluate all primary contrasts on that fit."""
     if len(image_paths) != len(data) or design.shape[0] != len(data):
         raise ValueError("Voxelwise image/design row counts do not match the validated cohort")
+    folders = {
+        name: _coefficient_folders(
+            name, [design.columns[i] for i in indices], (references or {}).get(name, "reference"),
+            (coefficient_aliases or {}).get(name, {}),
+        )
+        for name, indices in primary_indices.items() if len(indices) > 1
+    }
     with timed(f"Loading and masking voxelwise images: {len(image_paths)} subjects"):
         masker = NiftiMasker(mask_img=mask_image).fit()
         outcomes = masker.transform([str(path) for path in image_paths])
@@ -205,14 +233,14 @@ def run_voxelwise_analysis(
     ) as bar:
         for name, indices in primary_indices.items():
             destination = output_dir / name if predictor_subdirs else output_dir
-            result = evaluate(name, indices, destination)
+            omnibus = destination / "omnibus_F" if len(indices) > 1 else destination
+            result = evaluate(name, indices, omnibus)
             bar.update()
             result["level_results"] = {}
             if len(indices) > 1:
                 index_rows = []
-                for number, index in enumerate(indices, 1):
+                for index, folder in zip(indices, folders[name]):
                     column = design.columns[index]
-                    folder = f"coefficient_{number:02d}"
                     result["level_results"][column] = evaluate(name, [index], destination / folder)
                     index_rows.append({"directory": folder, "design_column": column})
                     bar.update()
