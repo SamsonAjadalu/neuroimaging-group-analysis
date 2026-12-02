@@ -27,9 +27,15 @@ Each nonempty entry in `[outcomes]` enables its branch:
 
 | Setting | Outcomes |
 | --- | --- |
-| `variables` | Comma-separated numeric columns in the source CSV, using their exact names |
+| `variables` | Comma-separated numeric columns in the source CSV, selected by exact names or `*` patterns |
 | `roi_atlas` | Mean image values for every nonzero integer atlas label, identified by `ROI_ID` |
 | `voxelwise_mask` | Image values at voxels inside a binary 0/1 mask |
+
+For example, `variables = lh_*_thickness, rh_*_thickness` selects matching
+columns from each hemisphere in CSV header order within each pattern. An exact
+column name takes precedence. Patterns that match nothing, duplicate selections,
+and selections that include a predictor or the subject ID are errors. The
+summary records the resolved column names.
 
 Keep only the desired outcomes. For variables-only runs, omit `[images]`.
 Imaging runs require an `image_pattern` with `{subject}` and exactly one

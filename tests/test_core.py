@@ -110,6 +110,36 @@ class OutcomeConfigTests(unittest.TestCase):
         self.assertNotIn("q", table)
         self.assertIn("Loading configuration", process.stderr)
 
+    def test_outcome_patterns_expand_in_header_order_and_keep_exact_names(self):
+        cohort = pd.read_csv(self.source, dtype=str, keep_default_na=False)
+        cohort["lh_second_thickness"] = [0, 2, 1, 3, 5, 4]
+        cohort["rh_first_thickness"] = [1, 4, 2, 3, 6, 5]
+        cohort["lh_first_thickness"] = [3, 2, 1, 5, 6, 4]
+        cohort["literal*name"] = [0, 3, 2, 5, 4, 1]
+        cohort["literal_extra_name"] = "not an outcome"
+        cohort.to_csv(self.source, index=False)
+        config = load_config(self.write_config(
+            outcomes="variables = a, lh_*_thickness, rh_*_thickness, literal*name",
+        ))
+        run_analysis(config)
+        result = pd.read_csv(self.root / "result/variables/x/variable_results.csv")
+        expected = ["a", "lh_second_thickness", "lh_first_thickness", "rh_first_thickness", "literal*name"]
+        self.assertEqual(result.outcome_name.tolist(), expected)
+        summary = (self.root / "result/analysis_summary.txt").read_text()
+        self.assertIn("Source outcome selectors: a, lh_*_thickness, rh_*_thickness, literal*name", summary)
+        self.assertIn("Source outcomes: " + ", ".join(expected), summary)
+
+    def test_outcome_patterns_reject_missing_duplicate_and_reserved_matches(self):
+        for selectors, error in (
+            ("a, missing_*", "matched no CSV columns"),
+            ("a, a*", "selected more than once"),
+            ("x*", "includes a model variable"),
+            ("subject_*", "includes a model variable or subject ID"),
+        ):
+            with self.subTest(selectors=selectors), self.assertRaisesRegex(ValueError, error):
+                run_analysis(load_config(self.write_config(outcomes=f"variables = {selectors}")))
+            self.assertFalse((self.root / "result").exists())
+
     def test_inherited_settings_and_none_correction(self):
         config = load_config(self.write_config(
             outcomes="variables = a\nvoxelwise_mask = mask.nii.gz",

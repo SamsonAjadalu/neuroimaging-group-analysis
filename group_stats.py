@@ -47,9 +47,33 @@ def model_predictors(model: dict) -> tuple[list[str], list[str]]:
     return primary, covariates
 
 
+def _outcome_columns(header: list[str], selectors: list[str], reserved: set[str]) -> list[str]:
+    """Resolve exact names or * patterns, keeping header order within each match."""
+    names = set(header)
+    selected, seen = [], set()
+    for selector in selectors:
+        if selector in names:
+            matches = [selector]
+        elif "*" in selector:
+            pattern = re.compile(re.escape(selector).replace(r"\*", ".*"), re.DOTALL)
+            matches = [name for name in header if pattern.fullmatch(name)]
+            if not matches:
+                raise ValueError(f"Outcome pattern {selector!r} matched no CSV columns")
+        else:
+            raise ValueError(f"Source CSV missing required outcome column: {selector!r}")
+        for name in matches:
+            if name in reserved:
+                raise ValueError(f"Outcome selector {selector!r} includes a model variable or subject ID: {name!r}")
+            if name in seen:
+                raise ValueError(f"Outcome column {name!r} was selected more than once")
+            selected.append(name)
+            seen.add(name)
+    return selected
+
+
 def read_cohort(path: Path, subject_column: str, variables: list[str], outcomes: list[str]) -> pd.DataFrame:
     """Read selected source fields once without applying missing-value rules to IDs."""
-    selected = [subject_column, *variables, *outcomes]
+    required = [subject_column, *variables]
     with path.open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.reader(stream, strict=True)
         header = next(reader, [])
@@ -57,8 +81,9 @@ def read_cohort(path: Path, subject_column: str, variables: list[str], outcomes:
             raise ValueError("Source CSV has no header")
         if len(set(header)) != len(header):
             raise ValueError("Source CSV has duplicate column names")
-        if missing := set(selected) - set(header):
-            raise ValueError(f"Source CSV missing required subject, model or outcome columns: {sorted(missing)}")
+        if missing := set(required) - set(header):
+            raise ValueError(f"Source CSV missing required subject or model columns: {sorted(missing)}")
+        selected = [*required, *_outcome_columns(header, outcomes, set(required))]
         positions = [header.index(column) for column in selected]
         records = []
         for row in reader:
@@ -167,9 +192,7 @@ def run_analysis(config: dict) -> dict:
     variables = [] if primary == ["intercept"] else [*primary, *covariates]
     with timed("Reading source and validating model/outcome fields"):
         cohort = read_cohort(Path(run["source"]), subject_column, variables, outcomes["variables"])
-        table_outcomes = pd.DataFrame({
-            name: _parse_column(cohort[name], categorical=False, outcome=True) for name in outcomes["variables"]
-        }, index=cohort.index)
+        table_outcomes = cohort.drop(columns=variables).apply(_parse_column, categorical=False, outcome=True)
     with timed("Checking predictor complete cases and constructing the shared design"):
         rhs, design, primary_indices, excluded = build_design(cohort, model, primary, variables, references)
         if subject_column in design.columns:
@@ -249,7 +272,9 @@ def run_analysis(config: dict) -> dict:
     if "voxelwise" in branches:
         lines.append(f"Voxelwise mask: {outcomes['voxelwise_mask']}")
     if "variables" in branches:
-        lines.append(f"Source outcomes: {', '.join(outcomes['variables'])}")
+        if outcomes["variables"] != list(table_outcomes):
+            lines.append(f"Source outcome selectors: {', '.join(outcomes['variables'])}")
+        lines.append(f"Source outcomes: {', '.join(table_outcomes)}")
     for predictor in primary:
         lines.extend(["", f"Predictor: {predictor}"])
         if "roi" in branches and (note := config.get("roi_contrast_notes", {}).get(predictor)):
