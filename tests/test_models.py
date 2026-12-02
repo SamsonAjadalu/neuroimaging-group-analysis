@@ -103,6 +103,9 @@ class SharedModelTests(unittest.TestCase):
         self.check_roi(result["roi"], np.column_stack((self.ones, self.group)), [1, 2, 3], "group")
         self.assertTrue((self.root / "out/roi/omnibus_F_results.csv").is_file())
         self.assertTrue((self.root / "out/roi/contrast_results.csv").is_file())
+        for name in ("omnibus_F_results.csv", "contrast_results.csv"):
+            columns = pd.read_csv(self.root / "out/roi" / name, nrows=0).columns
+            self.assertNotIn("primary_predictor", columns)
 
     def test_multiple_continuous_predictors(self):
         result = self.roi_run({"primary_predictors": "age, score"}, {})

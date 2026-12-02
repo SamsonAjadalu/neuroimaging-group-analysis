@@ -86,7 +86,6 @@ def run_roi_analysis(
                 test = fit.f_test(identity[indices])
                 row = {
                     "ROI_ID": roi_id,
-                    "primary_predictor": name,
                     "test_type": "omnibus_F",
                     "F": float(np.asarray(test.fvalue).item()),
                     "p": float(np.asarray(test.pvalue).item()),
@@ -113,7 +112,7 @@ def run_roi_analysis(
                 common = {"SE": se, "t": t, "p": p, "CI_low": low, "CI_high": high, "direction": direction}
                 if omnibus:
                     levels[name].append({
-                        "ROI_ID": roi_id, "primary_predictor": name, "test_type": "level_coefficient",
+                        "ROI_ID": roi_id, "test_type": "level_coefficient",
                         "design_column": column, "level_contrast": f"{_level_name(column)} vs {reference}",
                         "reference": reference, "beta": beta, **common,
                     })
