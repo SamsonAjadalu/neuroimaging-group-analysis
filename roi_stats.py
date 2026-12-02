@@ -55,6 +55,22 @@ def _level_name(design_column: str) -> str:
     return match.group(1) if match else design_column
 
 
+def load_roi_names(path: Path, features: list[tuple[int, str]]) -> dict[int, str]:
+    table = pd.read_csv(path, usecols=["region_number", "region_name"], dtype=str, keep_default_na=False)
+    ids = table["region_number"].str.strip()
+    names = table["region_name"].str.strip()
+    if not ids.str.fullmatch(r"[0-9]+").all() or names.eq("").any():
+        raise ValueError(f"Invalid ROI labels in {path}")
+    ids = ids.astype(int)
+    if ids.duplicated().any():
+        raise ValueError(f"Duplicate ROI labels in {path}")
+    lookup = dict(zip(ids, names))
+    missing = {label for label, _ in features} - lookup.keys()
+    if missing:
+        raise ValueError(f"Missing names for ROI labels {sorted(missing)} in {path}")
+    return lookup
+
+
 def run_roi_analysis(
     *,
     data: pd.DataFrame,
@@ -68,6 +84,9 @@ def run_roi_analysis(
     correction: str,
     q_threshold: float | None,
     output_dir: Path,
+    coefficient_folders: dict[str, list[str]],
+    coefficient_header: str | None,
+    roi_names: dict[int, str],
 ) -> dict:
     """Fit each ROI once and evaluate every primary contrast on that fit."""
     rows = {name: [] for name in primary_indices}
@@ -127,17 +146,32 @@ def run_roi_analysis(
         destination.mkdir(parents=True, exist_ok=True)
         result = pd.DataFrame(rows[name])
         _annotate_family(result, result.index, p_threshold, correction, q_threshold)
-        result_name = "omnibus_F_results.csv" if len(primary_indices[name]) > 1 else "roi_results.csv"
-        result.to_csv(destination / result_name, index=False)
-        level_path = destination / "contrast_results.csv"
+        omnibus = len(primary_indices[name]) > 1
+        result_name = "omnibus_F_results.csv" if omnibus else "roi_results.csv"
+        exports = {}
+        if omnibus:
+            columns = ["ROI_ID", "F", "p"] + (["q"] if "q" in result else [])
+            export = result[columns].copy()
+            if roi_names:
+                export.insert(1, "ROI_name", export["ROI_ID"].map(roi_names))
+        else:
+            export = result.rename(columns={f"beta_{name}": coefficient_header or f"beta_{name}"})
+        export.to_csv(destination / result_name, index=False)
+        exports[result_name] = ", ".join(design_columns[i] for i in primary_indices[name])
         level_result = None
         if levels[name]:
             level_result = pd.DataFrame(levels[name])
-            for family_index in level_result.groupby("design_column", sort=False).groups.values():
+            folders = coefficient_folders[name]
+            for index, folder in zip(primary_indices[name], folders):
+                column = design_columns[index]
+                family_index = level_result.index[level_result["design_column"].eq(column)]
                 _annotate_family(level_result, family_index, p_threshold, correction, q_threshold)
-            level_result.to_csv(level_path, index=False)
-        elif level_path.exists():
-            level_path.unlink()
+                fields = ["ROI_ID", "beta", "SE", "t", "p", "CI_low", "CI_high", "direction"]
+                fields += [c for c in level_result if c == "q" or c.startswith(("p_survives_", "FDR_survives_"))]
+                export = level_result.loc[family_index, fields].rename(columns={"beta": coefficient_header or f"beta_{name}"})
+                filename = f"{folder}.csv"
+                export.to_csv(destination / filename, index=False)
+                exports[filename] = column
         summaries[name] = {
             "results": result,
             "level_results": level_result,
@@ -145,6 +179,8 @@ def run_roi_analysis(
             "p_threshold": p_threshold,
             "correction": correction,
             "q_threshold": q_threshold,
+            "exports": {str((destination / filename).relative_to(output_dir)): column
+                        for filename, column in exports.items()},
         }
     return summaries
 
@@ -171,6 +207,9 @@ def _annotate_family(result, index, p_threshold, correction, q_threshold):
 def summary_lines(summary: dict) -> list[str]:
     result = summary["results"]
     lines = [f"ROI analysis:\nAtlas regions tested: {summary['n_rois']}"]
+    if "F" in result:
+        lines.append(f"Omnibus F-test degrees of freedom: numerator {result['df_num'].iloc[0]:g}, denominator {result['df_den'].iloc[0]:g}")
+    lines.extend(f"ROI file: roi/{path} — {column}" for path, column in summary["exports"].items())
     if summary["p_threshold"] is not None:
         column = f"p_survives_{_threshold_suffix(summary['p_threshold'], 'p')}"
         lines.append(f"Raw p threshold: {summary['p_threshold']:g}")

@@ -71,6 +71,8 @@ def load_config(config_path: Path) -> dict:
     path_keys = ["source", "atlas", "output"]
     if paths["mask"].strip():
         path_keys.append("mask")
+    if paths.get("roi_labels", "").strip():
+        path_keys.append("roi_labels")
     for key in path_keys:
         if key not in paths:
             raise ValueError(f"Config [paths] is missing {key}")

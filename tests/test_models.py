@@ -102,8 +102,8 @@ class SharedModelTests(unittest.TestCase):
         result = self.roi_run({"primary_predictor": "group"}, {"group": "control"})
         self.check_roi(result["roi"], np.column_stack((self.ones, self.group)), [1, 2, 3], "group")
         self.assertTrue((self.root / "out/roi/omnibus_F_results.csv").is_file())
-        self.assertTrue((self.root / "out/roi/contrast_results.csv").is_file())
-        for name in ("omnibus_F_results.csv", "contrast_results.csv"):
+        self.assertTrue((self.root / "out/roi/a_vs_control.csv").is_file())
+        for name in ("omnibus_F_results.csv", "a_vs_control.csv"):
             columns = pd.read_csv(self.root / "out/roi" / name, nrows=0).columns
             self.assertNotIn("primary_predictor", columns)
 
@@ -130,6 +130,11 @@ class SharedModelTests(unittest.TestCase):
         config["coefficient_folders.interaction"] = {
             level: f"{level.upper()}_x_Exposure" for level in ("a", "b", "c")
         }
+        config["roi_statistics"]["coefficient_header"] = "beta_Group"
+        config["roi_contrast_notes"] = {"interaction": "Compare exposure differences against control."}
+        lookup = self.root / "roi_labels.csv"
+        lookup.write_text("region_number,region_name\n1,First\n2,Second\n3,Third\n")
+        config["paths"]["roi_labels"] = str(lookup)
         shape = (2, 2, 2)
         affine = np.diag([2., 2., 2., 1.])
         nib.save(nib.Nifti1Image(np.array([1, 1, 2, 2, 3, 3, 0, 0], dtype=np.int16).reshape(shape), affine),
@@ -152,6 +157,10 @@ class SharedModelTests(unittest.TestCase):
             result = run_analysis(config, prepared)
         self.assertEqual(roi_fit.call_count, 3)
         self.assertEqual(voxel_fit.call_count, 1)
+        summary = (self.root / "out/analysis_summary.txt").read_text()
+        self.assertIn("ROI file: roi/interaction/C_x_Exposure.csv", summary)
+        self.assertIn("Omnibus F-test degrees of freedom: numerator 3, denominator 23", summary)
+        self.assertIn("ROI interpretation: Compare exposure differences against control.", summary)
 
         # Construct the reference design directly from group and exposure indicators.
         x = np.column_stack((self.ones, self.group, self.exposure, self.interaction, self.data.age))
@@ -185,9 +194,20 @@ class SharedModelTests(unittest.TestCase):
         self.assertTrue((self.root / "out/voxelwise/group/omnibus_F/group_F.nii.gz").is_file())
         self.assertTrue((self.root / "out/voxelwise/interaction/C_x_Exposure/interaction_t.nii.gz").is_file())
         self.assertTrue((self.root / "out/roi/group/omnibus_F_results.csv").is_file())
-        self.assertTrue((self.root / "out/roi/group/contrast_results.csv").is_file())
+        self.assertTrue((self.root / "out/roi/group/a_vs_control.csv").is_file())
         self.assertTrue((self.root / "out/roi/interaction/omnibus_F_results.csv").is_file())
-        self.assertTrue((self.root / "out/roi/interaction/contrast_results.csv").is_file())
+        roi_dir = self.root / "out/roi/interaction"
+        omnibus = pd.read_csv(roi_dir / "omnibus_F_results.csv")
+        self.assertEqual(list(omnibus), ["ROI_ID", "ROI_name", "F", "p", "q"])
+        self.assertEqual(omnibus.ROI_name.tolist(), ["First", "Second", "Third"])
+        contrast = pd.read_csv(roi_dir / "C_x_Exposure.csv")
+        self.assertEqual(list(contrast), [
+            "ROI_ID", "beta_Group", "SE", "t", "p", "CI_low", "CI_high",
+            "direction", "p_survives_p05", "q", "FDR_survives_q05",
+        ])
+        expected = result["roi"]["interaction"]["level_results"]
+        expected = expected[expected["level_contrast"].eq("c vs none")]
+        np.testing.assert_allclose(contrast["q"], expected["q"])
         self.assertTrue((self.root / "out/roi/exposure/roi_results.csv").is_file())
 
         config["model"] = {"primary_predictor": "intercept"}

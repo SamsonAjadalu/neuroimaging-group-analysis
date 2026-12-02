@@ -328,6 +328,27 @@ def run_analysis(config: dict, prepared_data_path: Path, *, stages=None) -> dict
         raise ValueError(f"Model has no residual degrees of freedom: N={len(data)}, rank={rank}")
     message(f"Design validated: {len(data)} subjects, {design.shape[1]} columns, rank {rank}, residual df {residual_df}")
 
+    coefficient_aliases = {
+        name: config.get(f"coefficient_folders.{name}", {}) for name in primary_indices
+    }
+    roi_folders = {}
+    roi_names = {}
+    coefficient_header = None
+    if "roi" in modules:
+        coefficient_header = config["roi_statistics"].get("coefficient_header", "").strip() or None
+        if coefficient_header and not re.fullmatch(r"beta_[A-Za-z0-9_]+", coefficient_header):
+            raise ValueError("[roi_statistics] coefficient_header must be a beta_ name")
+        if paths.get("roi_labels"):
+            roi_names = roi_stats.load_roi_names(Path(paths["roi_labels"]), roi_features)
+        for name, indices in primary_indices.items():
+            if len(indices) > 1:
+                folders = voxelwise_stats._coefficient_folders(
+                    name, list(design.columns[indices]), references[name], coefficient_aliases[name]
+                )
+                if {f.casefold() for f in folders} & {"omnibus_f_results", "roi_results", "contrast_results", "primary_level_results"}:
+                    raise ValueError(f"Reserved ROI result name used for {name}")
+                roi_folders[name] = folders
+
     # All model and branch-specific validation completes before output creation.
     output_dir.mkdir(parents=True, exist_ok=True)
     design_output = design.copy()
@@ -348,6 +369,9 @@ def run_analysis(config: dict, prepared_data_path: Path, *, stages=None) -> dict
             correction=roi_settings["correction"],
             q_threshold=roi_settings["q_threshold"],
             output_dir=output_dir / "roi",
+            coefficient_folders=roi_folders,
+            coefficient_header=coefficient_header,
+            roi_names=roi_names,
         )
 
     voxel_summary = None
@@ -366,9 +390,7 @@ def run_analysis(config: dict, prepared_data_path: Path, *, stages=None) -> dict
             q_threshold=voxel_settings["q_threshold"],
             output_dir=output_dir / "voxelwise",
             references=references,
-            coefficient_aliases={
-                name: config.get(f"coefficient_folders.{name}", {}) for name in primary_indices
-            },
+            coefficient_aliases=coefficient_aliases,
         )
 
     with timed("Saving design matrix"):
@@ -389,6 +411,10 @@ def run_analysis(config: dict, prepared_data_path: Path, *, stages=None) -> dict
     ]
     summary = [line for line in summary if line]
     summary.append("BH-FDR families (when enabled): one per test across ROIs or valid voxels; no pooling across tests or branches.")
+    if roi_names:
+        summary.append(f"ROI names (by atlas label): {paths['roi_labels']}")
+    if coefficient_header:
+        summary.append(f"ROI coefficient header: {coefficient_header}; each file's fitted coefficient is listed below.")
     for predictor, indices in primary_indices.items():
         columns = list(design.columns[indices])
         summary.extend([
@@ -400,6 +426,9 @@ def run_analysis(config: dict, prepared_data_path: Path, *, stages=None) -> dict
             f"Primary predictor reference: {references.get(predictor, 'none')}",
         ])
         if roi_summary is not None:
+            note = config.get("roi_contrast_notes", {}).get(predictor)
+            if note:
+                summary.append(f"ROI interpretation: {note}")
             summary.extend(roi_stats.summary_lines(roi_summary[predictor]))
         if voxel_summary is not None:
             result = voxel_summary[predictor]

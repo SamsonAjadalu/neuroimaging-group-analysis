@@ -168,9 +168,16 @@ at voxels passing the corresponding threshold.
 
 Single-column tests keep the existing output paths. The plural config places
 results in `roi/<predictor>/` and `voxelwise/<predictor>/`. For a multi-column
-predictor, `omnibus_F_results.csv` contains its joint test and
-`contrast_results.csv` contains its individual coefficient tests, keyed by
-design column. Single-column predictors keep `roi_results.csv`.
+predictor, `omnibus_F_results.csv` reports the joint test (ROI ID, F, p,
+and q if enabled). An optional `[paths] roi_labels` CSV with columns
+`region_number,region_name` adds tract names to this table. Each individual
+comparison has its own named CSV using the same columns as a single-coefficient
+test, including SE, both CI bounds, direction, and configured threshold flags.
+Single-column predictors keep `roi_results.csv`. To match an existing header,
+set `[roi_statistics] coefficient_header` (for example, `beta_Group`).
+The summary lists the file-to-coefficient mapping and the joint test degrees
+of freedom. Optional `[roi_contrast_notes]` entries provide predictor-specific
+interpretation in the summary.
 For multi-column predictors, voxelwise omnibus maps are in
 `omnibus_F/`. Each named coefficient folder (default: `level_vs_reference/`)
 contains its effect, SE, t, p, confidence bounds, and configured thresholds.
